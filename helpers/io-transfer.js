@@ -101,8 +101,6 @@ var extendIO = function (IO) {
      *
      * @method get
      * @param url {String} URL of the resource server
-     * @param [params] {Object} additional parameters.
-     *        should be a plain object with only primitive types which are transformed into key/value pairs.
      * @param [options] {Object}
      *    @param [options.sync=false] {boolean} By default, all requests are sent asynchronously. To send synchronous requests, set to true.
      *    @param [options.headers] {Object} HTTP request headers.
@@ -125,7 +123,7 @@ var extendIO = function (IO) {
         // delete hidden property `data`: don"t want accedentially to be used
         delete options.data;
         if (options.preventCache) {
-            url += (url.itsa_contains("?") ? "&" : "?") + "_ts=" + Date.now();
+            options.url += (url.itsa_contains("?") ? "&" : "?") + "_ts=" + Date.now();
         }
         ioPromise = this.request(options);
         returnPromise = ioPromise.then(

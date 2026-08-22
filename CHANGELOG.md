@@ -1,3 +1,9 @@
+#version 1.3.0
+Added functionality for automatic retry on connection-lost
+
+#version 1.2.6
+Added polyfill for Date,now() to support IE9-
+
 #version 1.0.4
 
 Prevented chunks to be transfered when aborted in early stage

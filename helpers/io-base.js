@@ -19,6 +19,7 @@ var NAME = "itsa-fetch",
     MIME_JSON = "application/json",
     MIME_BLOB = "application/octet-stream",
     DEF_CONTENT_TYPE_POST = "application/x-www-form-urlencoded; charset=UTF-8",
+    NO_CONNECTION_RETRY_DELAY = 500,
     ERROR_NO_XHR = "no valid xhr transport-mechanism available",
     REQUEST_TIMEOUT = "Request-timeout",
     UNKNOW_ERROR = "Network error",
@@ -190,6 +191,7 @@ module.exports = function (XMLHttpRequest) {
          * @private
         */
         _setReadyHandle: function(xhr, promise) {
+            var instance = this;
             // for XDomainRequest, we need "onload" instead of "onreadystatechange"
             xhr.onreadystatechange = function() {
                 // CANNOT console xhr.responseText here! IE9 will throw an error:
@@ -214,13 +216,26 @@ module.exports = function (XMLHttpRequest) {
                         promise.fulfill(xhr);
                     }
                     else {
-                        promise.reject(xhr.statusText || (UNKNOW_ERROR));
+                        if (xhr.status===0) {
+                            xhr._aborted = true; // must be set: IE9 won"t allow to read anything on xhr after being aborted
+                            xhr.abort();
+                        }
+                        else {
+                            promise.reject(xhr.statusText || (UNKNOW_ERROR));
+                        }
                     }
                 }
             };
             xhr.onerror = function() {
                 clearTimeout(xhr._timer);
-                promise.reject(XHR_ERROR);
+                if (promise._xhrRetries<(promise._timeout/NO_CONNECTION_RETRY_DELAY)) {
+                    setTimeout(function() {
+                        instance._runNewXhrOnPromise(promise);
+                    }, NO_CONNECTION_RETRY_DELAY);
+                }
+                else {
+                    promise.reject(XHR_ERROR);
+                }
             };
         },
 
@@ -286,6 +301,55 @@ module.exports = function (XMLHttpRequest) {
             instance._runningRequests.length = 0;
         },
 
+        _runNewXhrOnPromise: function(promise) {
+            var instance = this,
+                options = promise._options,
+                props = promise._props,
+                xhr;
+
+            if (!promise.pending()) {
+                return;
+            }
+            if (!promise._xhrRetries) {
+                promise._xhrRetries = 0;
+            }
+            promise._xhrRetries++;
+
+            if (instance.locked && instance.pendNewRequests && (promise._xhrRetries<(promise._timeout/NO_CONNECTION_RETRY_DELAY))) {
+                setTimeout(function() {
+                    instance._runNewXhrOnPromise(promise);
+                }, NO_CONNECTION_RETRY_DELAY);
+                return;
+            }
+
+            xhr = new XMLHttpRequest();
+
+            // it could be other modules like io-cors or io-stream have subscribed
+            // xhr might be changed, also private properties might be extended
+            instance._xhrList.forEach(function(fn) {
+                xhr = fn(xhr, props, options, promise);
+            });
+            if (!xhr) {
+                return Promise.reject(NO_XHR);
+            }
+            xhr.itsa_merge(props);
+
+            // Don"t use xhr.timeout --> IE<10 throws an error when set xhr.timeout
+            // We use a timer that aborts the request
+            Object.defineProperty(xhr, "_timer", {
+                configurable: false,
+                enumerable: false,
+                writable: false,
+                value: setTimeout(function() {
+                           promise.reject(REQUEST_TIMEOUT);
+                           xhr._aborted = true; // must be set: IE9 won"t allow to read anything on xhr after being aborted
+                           xhr.abort();
+                       }, promise._timeout)
+            });
+
+            instance._initXHR(xhr, options, promise);
+        },
+
         /**
          * Sends a HTTP request to the server and returns a Promise with an additional .abort() method to cancel the request.
          * This method is the standard way of doing xhr-requests without processing streams.
@@ -312,40 +376,22 @@ module.exports = function (XMLHttpRequest) {
         request: function(options) {
             var instance = this,
                 props = {},
-                xhr, promise;
+                promise;
+            if (instance.locked && !options.skipLockedIO && !instance.pendNewRequests) {
+                return Promise.reject("Cannot perform request: IO is locked");
+            }
             options = Object.itsa_isObject(options) ? options.itsa_deepClone() : {};
             promise = Promise.itsa_manage(options.streamback, options.stayActive);
 
-            xhr = new XMLHttpRequest();
             props._isXHR2 = xhr2support;
-            // it could be other modules like io-cors or io-stream have subscribed
-            // xhr might be changed, also private properties might be extended
-            instance._xhrList.forEach(
-                function(fn) {
-                    xhr = fn(xhr, props, options, promise);
-                }
-            );
-            if (!xhr) {
-                return Promise.reject(NO_XHR);
-            }
-            xhr.itsa_merge(props);
 
-            // Don"t use xhr.timeout --> IE<10 throws an error when set xhr.timeout
-            // We use a timer that aborts the request
-            Object.defineProperty(xhr, "_timer", {
-                configurable: false,
-                enumerable: false,
-                writable: false,
-                value: setTimeout(function() {
-                           promise.reject(REQUEST_TIMEOUT);
-                           xhr._aborted = true; // must be set: IE9 won"t allow to read anything on xhr after being aborted
-                           xhr.abort();
-                       }, options.timeout || instance.config.timeout || DEF_REQ_TIMEOUT)
-            });
+            // store props and options into `promise` so that we can re-use them later when needed:
+            promise._props = props;
+            promise._options = options;
+            promise._timeout = options.timeout || instance.config.timeout || DEF_REQ_TIMEOUT;
+            instance._runNewXhrOnPromise(promise);
 
-            instance._initXHR(xhr, options, promise);
-
-            // add to interbal hash:
+            // add to internal list:
             instance._runningRequests.push(promise);
             // remove it when ready:
             promise.itsa_finally(function() {
@@ -353,13 +399,64 @@ module.exports = function (XMLHttpRequest) {
             });
 
             return promise;
+        },
+
+        /**
+         * Returns a Promise that fulfills when all the CURRENT requests are finished.
+         * Disregards any new requests after the method is called.
+         *
+         * @method actualRequestsFinished
+         * @return {Promise}
+        */
+        actualRequestsFinished: function() {
+            var list = this._runningRequests.slice();
+            return Promise.itsa_finishAll(list);
+        },
+
+        /**
+         * Returns a Promise that fulfills when there are no requests in the queue anymore.
+         * Also waits for any new requests during the method is called
+         *
+         * @method allRequestsFinished
+         * @return {Promise}
+        */
+        allRequestsFinished: function() {
+            const instance = this;
+            return instance.actualRequestsFinished().then(function() {
+                if (instance._runningRequests>0) {
+                    return instance.allRequestsFinished();
+                }
+            });
+        },
+
+        /**
+         * Locks IO: any new requests wil be rejected until `unlock` is called.
+         * Returns a Promise that fulfills when all the CURRENT requests are finished.
+         *
+         * @method lockIO
+         * @param [pendNewRequests=false] {boolean} whether to pend new requests until IO is unlocked.
+         * @return {Promise}
+        */
+        lockIO: function(pendNewRequests) {
+            this.locked = true;
+            this.pendNewRequests = !!pendNewRequests;
+            return this.actualRequestsFinished();
+        },
+
+        /**
+         * Unlocks IO after `lockIO` is called: any new requests can be made again.
+         *
+         * @method unlockIO
+        */
+        unlockIO: function() {
+            this.locked = false;
         }
 
     };
 
     IO._xhrInitList = [
-        IO._setReadyHandle,
-        IO._setHeaders
+        IO._setReadyHandle.bind(IO),
+        IO._setHeaders.bind(IO)
     ];
 
     return IO;

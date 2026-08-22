@@ -233,19 +233,23 @@ var extendIO = function (IO) {
                 headers["X-TransId"] = idGenerator(GENERATOR_ID);
                 headers["X-ClientId"] = clientId;
                 headers[CONTENT_TYPE] = MIME_BLOB;
-
-                if (size<=MB_1) {
-                    chunkSize = KB_25;
-                }
-                else if (size<=MB_20) {
-                    chunkSize = KB_100;
+                if (options.chunks===false) {
+                    chunkSize = size;
                 }
                 else {
-                    chunkSize = KB_256;
-                }
-                if (chunkSize>=size) {
-                    // min. 2 chunks needed: with only 1 chunk, cors will fail (?)
-                    chunkSize = Math.round(size/2) || size;
+                    if (size<=MB_1) {
+                        chunkSize = KB_25;
+                    }
+                    else if (size<=MB_20) {
+                        chunkSize = KB_100;
+                    }
+                    else {
+                        chunkSize = KB_256;
+                    }
+                    if (chunkSize>=size) {
+                        // min. 2 chunks needed: with only 1 chunk, cors will fail (?)
+                        chunkSize = Math.round(size/2) || size;
+                    }
                 }
                 end = chunkSize;
                 partialSize = chunkSize;

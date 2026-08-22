@@ -1,5 +1,10 @@
 "use strict";
 
+// polyfill Date.now for IE9-:
+Date.now || (Date.now = function() {
+    return (new Date()).getTime();
+});
+
 var IO = require("../helpers/io-base")(window.XMLHttpRequest);
 
 require("../helpers/io-transfer").extendIO(IO);
