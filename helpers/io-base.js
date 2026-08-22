@@ -219,6 +219,19 @@ module.exports = function (XMLHttpRequest) {
                         if (xhr.status===0) {
                             xhr._aborted = true; // must be set: IE9 won"t allow to read anything on xhr after being aborted
                             xhr.abort();
+                            // readyState 4 with status 0 means the transport finished without a
+                            // response: a dead connection (server closed it, connection reset,
+                            // DNS/TLS failure). This MUST settle the promise. The timeout that
+                            // would otherwise have caught it was already cleared above, and the
+                            // xhr.abort() on the line before suppresses the `error` event that
+                            // would have reached xhr.onerror - so without this the promise stays
+                            // pending forever and every `then`/`finally` on it never runs.
+                            //
+                            // Rejected with XHR_ERROR, the same reason xhr.onerror uses for a
+                            // transport failure, and deliberately NOT with ABORTED: that reason
+                            // belongs to a caller-initiated promise.abort(), and consumers need to
+                            // tell "I cancelled this" apart from "the connection died".
+                            promise.reject(XHR_ERROR);
                         }
                         else {
                             promise.reject(xhr.statusText || (UNKNOW_ERROR));
